@@ -1848,7 +1848,7 @@ enumerateDockerSockets() {
           docker_enumerated=""
 
           if [ "$(command -v curl || echo -n '')" ]; then
-            sockInfoResponse="$(curl -s --unix-socket $dock_sock http://localhost/info)"
+            sockInfoResponse="$(curl -s --max-time 10 --unix-socket $dock_sock http://localhost/info)"
             dockerVersion=$(echo "$sockInfoResponse" | tr ',' '\n' | grep 'ServerVersion' | cut -d'"' -f 4)
             echo $sockInfoResponse | tr ',' '\n' | egrep "$GREP_DOCKER_SOCK_INFOS" | grep -v "$GREP_DOCKER_SOCK_INFOS_IGNORE" | tr -d '"'
             if [ "$sockInfoResponse" ]; then docker_enumerated="1"; fi

@@ -677,8 +677,8 @@ tcp_port_scan (){
   fi
 
   for p in $PORTS; do
-    if [ "$FOUND_BASH" ]; then
-      $FOUND_BASH -c "(echo </dev/tcp/$IP/$p) 2>/dev/null && echo -n \"[+] Open port at: $IP:$p\"" &
+    if [ "$FOUND_BASH" ] && [ "$(command -v timeout 2>/dev/null || echo -n '')" ]; then
+      timeout 2.5 $FOUND_BASH -c "(echo </dev/tcp/$IP/$p) 2>/dev/null && echo -n \"[+] Open port at: $IP:$p\"" &
     elif [ "$NC_SCAN" ]; then
       ($NC_SCAN "$IP" "$p" 2>&1 | grep -iv "Connection refused\|No route\|Version\|bytes\| out" | sed "s,[0-9\.],${SED_RED},g") &
     fi
@@ -6002,14 +6002,14 @@ fi
 
 if ! [ "$SEARCH_IN_FOLDER" ]; then
   print_2title "Checking for TTY (sudo/su) passwords in audit logs"
-  aureport --tty 2>/dev/null | egrep "su |sudo " | sed "s,sudo,${SED_RED},g" | sed "s,su,${SED_RED},g" 
+  timeout 30 aureport --tty 2>/dev/null | egrep "su |sudo " | sed "s,sudo,${SED_RED},g" | sed "s,su,${SED_RED},g"
   find /var/log/ -type f -exec egrep -R 'comm="su"|comm="sudo"' '{}' \; 2>/dev/null | sed "s,\"sudo\",${SED_RED},g" | sed "s,\"su\",${SED_RED},g" | sed "s,data=.*,${SED_RED},g"
   echo ""
 fi
 
 if ! [ "$SEARCH_IN_FOLDER" ]; then
   print_2title "Checking for TTY (sudo/su) passwords in audit logs"
-  aureport --tty 2>/dev/null | egrep "su |sudo " | sed "s,sudo,${SED_RED},g" | sed "s,su,${SED_RED},g" 
+  timeout 30 aureport --tty 2>/dev/null | egrep "su |sudo " | sed "s,sudo,${SED_RED},g" | sed "s,su,${SED_RED},g"
   find /var/log/ -type f -exec egrep -R 'comm="su"|comm="sudo"' '{}' \; 2>/dev/null | sed "s,\"sudo\",${SED_RED},g" | sed "s,\"su\",${SED_RED},g" | sed "s,data=.*,${SED_RED},g"
   echo ""
 fi

@@ -416,6 +416,47 @@ printf $LG"Hostname: "$NC
 hostname 2>/dev/null
 echo ""
 
+# --- Solaris/SunOS system information (patch level, zone, privileges, RBAC) ---
+# Guarded on SunOS so it is a no-op on Linux/macOS and cannot affect those paths.
+# Every command below ships with stock Solaris 10; each is best-effort (2>/dev/null).
+if uname -s 2>/dev/null | grep "SunOS" >/dev/null 2>&1; then
+  print_2title "Solaris system information"
+  printf $LG"Release:\n"$NC
+  cat /etc/release 2>/dev/null || echo_not_found "/etc/release"
+  printf $LG"Kernel: "$NC
+  uname -srvm 2>/dev/null
+  printf $LG"ISA: "$NC
+  isainfo -v 2>/dev/null || echo_not_found "isainfo"
+  printf $LG"Zone: "$NC
+  zonename 2>/dev/null || echo_not_found "zonename"
+  zoneadm list -cv 2>/dev/null
+  printf $LG"Current process privileges: "$NC
+  ppriv $$ 2>/dev/null || echo_not_found "ppriv"
+
+  print_2title "Solaris patch level"
+  HAS_SHOWREV="$(command -v showrev 2>/dev/null || echo -n '')"
+  HAS_PKG="$(command -v pkg 2>/dev/null || echo -n '')"
+  if [ "$HAS_SHOWREV" ]; then
+    echo "Solaris 10 / SVR4 patches (showrev -p):"
+    showrev -p 2>/dev/null
+  fi
+  if [ "$HAS_PKG" ]; then
+    echo "Solaris 11+ IPS release/SRU (pkg info entire):"
+    pkg info entire 2>/dev/null || pkg list -Hv entire 2>/dev/null
+  fi
+  if [ -z "$HAS_SHOWREV" ] && [ -z "$HAS_PKG" ]; then
+    echo_not_found "showrev/pkg"
+  fi
+
+  print_2title "Solaris RBAC for current user (roles / profiles / authorizations)"
+  echo "Roles:";          roles 2>/dev/null
+  echo "Profiles:";       profiles 2>/dev/null
+  echo "Authorizations:"; auths 2>/dev/null
+  echo "user_attr (non-comment lines):"
+  grep -v "^#" /etc/user_attr 2>/dev/null
+  echo ""
+fi
+
 if ! [ "$FAST" ] && ! [ "$AUTO_NETWORK_SCAN" ]; then
   printf $LG"Remember that you can use the '-t' option to call the Internet connectivity checks and automatic network recon!\n"$NC;
 fi

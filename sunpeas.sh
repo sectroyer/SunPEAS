@@ -5130,6 +5130,131 @@ if [ "$(command -v mysql || echo -n '')" ] || [ "$(command -v mysqladmin || echo
   echo ""
 fi
 
+# ===================== Oracle Database checks (run ONLY if Oracle is detected) =====================
+# Oracle database hardening collection. All checks are read-only and best-effort.
+#
+# Hardening checklist this module gathers evidence for (own generalized numbering):
+#   H1 Accounts: default/sample accounts, account status, password and profile policy
+#   H2 Auditing: audit configuration and logging of security-relevant events
+#   H3 Dangerous built-ins: exposure of risky packages/procedures (e.g. PUBLIC grants)
+#   H4 Privilege model: roles, powerful system privileges, SYSDBA grantees, object segmentation
+#   H5 Client cryptography: network encryption / TLS (TCPS) / wallet
+#   H6 Backups: backup and recovery configuration (archivelog, RMAN, jobs)
+#   H7 Network exposure: listener configuration, valid-node checking, DB ports
+# Detection-gated so nothing runs on hosts without Oracle. OS/config checks need no DB login; the
+# in-database section uses OS authentication ("/ as sysdba") and is skipped if it cannot connect.
+# Detect an installed Oracle *server* only (oratab / running instance / listener binary).
+# sqlplus or ORACLE_HOME alone mean just a client is present, which must NOT trigger these checks.
+ORA_DETECT=""
+{ [ -f /var/opt/oracle/oratab ] || [ -f /etc/oratab ]; } && ORA_DETECT="oratab"
+[ "$(ps -ef 2>/dev/null | grep '[o]ra_pmon_' | head -1)" ] && ORA_DETECT="pmon"
+[ "$(command -v tnslsnr 2>/dev/null || echo -n '')" ] && ORA_DETECT="tnslsnr"
+
+if [ "$ORA_DETECT" ]; then
+  print_title "Oracle Database hardening (detected via: $ORA_DETECT)"
+
+  ORATAB=""
+  [ -f /var/opt/oracle/oratab ] && ORATAB="/var/opt/oracle/oratab"
+  [ -f /etc/oratab ] && ORATAB="/etc/oratab"
+
+  print_2title "Oracle inventory: oratab, running instances, listener, DB ports [H7]"
+  if [ "$ORATAB" ]; then
+    echo "oratab ($ORATAB):"
+    grep -vE "^[[:space:]]*#|^[[:space:]]*$" "$ORATAB" 2>/dev/null
+  else echo_not_found "oratab"; fi
+  echo "Running instances:"
+  ps -ef 2>/dev/null | grep "[o]ra_pmon_" | sed "s,.*ora_pmon_,  SID=,"
+  echo "Listener processes:"
+  ps -ef 2>/dev/null | grep "[t]nslsnr"
+  echo "Listening DB ports:"
+  netstat -an 2>/dev/null | grep -i "listen" | grep -E "1521|1522|2483|2484|5500" | sed "s,.*,${SED_RED},"
+
+  # Resolve an ORACLE_HOME for reading config files
+  OH="$ORACLE_HOME"
+  if [ -z "$OH" ] && [ "$ORATAB" ]; then
+    OH=$(grep -vE "^[[:space:]]*#|^[[:space:]]*$" "$ORATAB" 2>/dev/null | head -1 | cut -d: -f2)
+  fi
+
+  print_2title "Oracle Net config - client crypto, valid-node, exposure [H5,H7]"
+  TNSADMIN="$TNS_ADMIN"
+  { [ -z "$TNSADMIN" ] && [ "$OH" ]; } && TNSADMIN="$OH/network/admin"
+  if [ "$TNSADMIN" ] && [ -d "$TNSADMIN" ]; then
+    echo "TNS_ADMIN: $TNSADMIN"
+    for f in sqlnet.ora listener.ora tnsnames.ora; do
+      if [ -f "$TNSADMIN/$f" ]; then
+        echo "--- $f ---"
+        ls -l "$TNSADMIN/$f" 2>/dev/null
+        grep -vE "^[[:space:]]*#|^[[:space:]]*$" "$TNSADMIN/$f" 2>/dev/null
+      fi
+    done
+    echo "Security-relevant settings (encryption / checksum / TCPS / wallet / valid-node):"
+    grep -iE "ENCRYPTION|CRYPTO_CHECKSUM|SSL_|WALLET_LOCATION|VALIDNODE_CHECKING|INVITED_NODES|EXCLUDED_NODES|TCPS|ADMIN_RESTRICTIONS" "$TNSADMIN/sqlnet.ora" "$TNSADMIN/listener.ora" 2>/dev/null | sed "s,.*,${SED_RED},"
+  else echo_not_found "TNS_ADMIN / network config dir"; fi
+
+  print_2title "Oracle install permissions (host hardening)"
+  if [ "$OH" ]; then
+    ls -ld "$OH" 2>/dev/null
+    ls -l "$OH/bin/oracle" "$OH/bin/tnslsnr" 2>/dev/null
+  fi
+  [ "$ORATAB" ] && ls -l "$ORATAB" 2>/dev/null
+
+  if [ "$(command -v lsnrctl 2>/dev/null || echo -n '')" ]; then
+    print_2title "Listener status [H7]"
+    OLSNR=""; [ "$TIMEOUT" ] && OLSNR="$TIMEOUT 30"
+    $OLSNR lsnrctl status 2>/dev/null | grep -iE "Security|Version|Listening Endpoints|HOST=|PORT=|Service|TCPS|ADMIN" | sed "s,.*,${SED_RED},"
+  fi
+
+  print_2title "Backup surface: RMAN / Data Pump jobs [H6]"
+  ( crontab -l 2>/dev/null; cat /var/spool/cron/crontabs/* 2>/dev/null ) | grep -iE "rman|expdp|backup" | grep -vE "^[[:space:]]*#" | sed "s,.*,${SED_RED},"
+
+  print_2title "In-database hardening [H1 H2 H3 H4 H6]"
+  if [ "$(command -v sqlplus 2>/dev/null || echo -n '')" ] || { [ "$OH" ] && [ -x "$OH/bin/sqlplus" ]; }; then
+    (
+      [ "$OH" ] && { export ORACLE_HOME="$OH"; export PATH="$OH/bin:$PATH"; }
+      [ -z "$ORACLE_SID" ] && export ORACLE_SID="$(ps -ef 2>/dev/null | grep '[o]ra_pmon_' | head -1 | sed 's,.*ora_pmon_,,')"
+      OSQL=""; [ "$TIMEOUT" ] && OSQL="$TIMEOUT 60"
+      ORA_OK=$(printf "set heading off feedback off\nselect 'CONN_OK' from dual;\nexit\n" | $OSQL sqlplus -s -L "/ as sysdba" 2>/dev/null | grep "CONN_OK")
+      if [ "$ORA_OK" ]; then
+        $OSQL sqlplus -s -L "/ as sysdba" 2>/dev/null <<'ORASQL'
+set pagesize 1000 linesize 200 feedback off heading on trimspool on
+whenever sqlerror continue
+prompt == DB name / open mode / archivelog [H6] ==
+select name, open_mode, log_mode from v$database;
+prompt == Audit configuration and logging [H2] ==
+show parameter audit_trail
+select parameter, value from v$option where parameter = 'Unified Auditing';
+select policy_name, enabled_opt, entity_name from audit_unified_enabled_policies order by 1;
+prompt == Accounts, status and default-password accounts [H1] ==
+select username, account_status, authentication_type from dba_users order by username;
+select * from dba_users_with_defpwd order by username;
+prompt == Password and profile policy [H1] ==
+select profile, resource_name, limit from dba_profiles where resource_name in ('FAILED_LOGIN_ATTEMPTS','PASSWORD_LIFE_TIME','PASSWORD_REUSE_MAX','PASSWORD_VERIFY_FUNCTION','PASSWORD_LOCK_TIME','INACTIVE_ACCOUNT_TIME') order by profile, resource_name;
+prompt == PUBLIC grants on dangerous packages [H3] ==
+select table_name, privilege from dba_tab_privs where grantee = 'PUBLIC' and table_name in ('UTL_FILE','UTL_TCP','UTL_HTTP','UTL_SMTP','UTL_INADDR','DBMS_SQL','DBMS_SCHEDULER','DBMS_JAVA','DBMS_JAVA_TEST','DBMS_ADVISOR','DBMS_LOB','DBMS_XMLGEN','DBMS_BACKUP_RESTORE') order by table_name;
+prompt == Powerful system privileges and DBA/SYSDBA grantees [H4] ==
+select grantee, privilege from dba_sys_privs where privilege like '%ANY%' or privilege in ('BECOME USER','ALTER SYSTEM','GRANT ANY ROLE') order by grantee;
+select grantee, granted_role, admin_option from dba_role_privs where granted_role in ('DBA','PDB_DBA') order by grantee;
+select * from v$pwfile_users order by username;
+prompt == Object segmentation: views / procedures / packages [H4] ==
+select owner, object_type, count(*) from dba_objects where object_type in ('VIEW','PROCEDURE','FUNCTION','PACKAGE','TRIGGER') group by owner, object_type order by owner, object_type;
+prompt == Recent RMAN backups [H6] ==
+select * from ( select input_type, status, start_time, end_time from v$rman_backup_job_details order by end_time desc ) where rownum <= 10;
+prompt == Network encryption in use [H5] ==
+select distinct network_service_banner from v$session_connect_info where network_service_banner is not null;
+exit
+ORASQL
+      else
+        echo "  [i] Could not connect with '/ as sysdba' from this account ($(id -un 2>/dev/null))."
+        echo "      Re-run SunPEAS as the Oracle software owner (e.g. 'su - oracle') or supply DBA credentials."
+        echo "      The OS-level Oracle configuration collected above needs no database login."
+      fi
+    )
+  else
+    echo "  [i] sqlplus not found; in-database checks skipped (OS-level Oracle config above still applies)."
+  fi
+  echo ""
+fi
+
 if [ "$PSTORAGE_PGP_GPG" ] || [ "$DEBUG" ]; then
   print_2title "Analyzing PGP-GPG Files (limit 70)"
     ( (command -v gpg && gpg --list-keys) || echo_not_found "gpg") 2>/dev/null
